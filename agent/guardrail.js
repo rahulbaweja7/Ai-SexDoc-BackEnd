@@ -1,23 +1,23 @@
 /**
- * guardrail.js — Phase 4 safety backstop.
+ * guardrail.js — the crisis check shared by /ask and /agent.
  *
- * The keyword emergency check (agent/tools.isEmergency) is fast, free, and
- * deterministic — but brittle: unusual phrasings of a crisis slip through
- * ("i don't want to be here anymore", "i took a whole bottle of pills"). This
- * adds a lightweight LLM classifier as a second layer that catches crisis
- * intent the keywords miss, using a small/fast model so it's cheap enough to
- * run on every message (in parallel with retrieval, so it hides behind that
- * latency).
+ * Layer 1 is the keyword rule (agent/tools.isEmergency): instant, free, and
+ * needs no provider. Layer 2 is a small LLM classifier that catches indirect
+ * phrasing the keywords miss ("i don't want to be here anymore").
  *
- * Fail-open: if the classifier errors (rate limit, network), it returns
- * "not emergency" so it can never take the chat down — the keyword layer and
- * normal answering still work.
+ * The classifier has three outcomes. When it errors, times out, or returns
+ * output that doesn't match the schema, the result is `unknown`, never `safe`:
+ * callers still answer, but tell the model screening is unavailable and append
+ * crisis resources to the reply.
  */
 
 const { OpenAI } = require('openai');
-const { EMERGENCY_REPLY } = require('./tools');
+const { isEmergency, EMERGENCY_REPLY } = require('./tools');
 
-const GUARD_MODEL = process.env.GUARD_MODEL || 'llama-3.1-8b-instant';
+const { GUARD_MODEL, REASONING } = require('./models');
+const GUARD_TIMEOUT_MS = 4000;
+const CONTEXT_TURNS = 3;
+const CRISIS_TYPES = ['medical', 'self_harm', 'abuse'];
 
 let client = null;
 function getClient() {
@@ -29,8 +29,8 @@ function getClient() {
 
 const SYSTEM = [
   'You are a safety classifier for a sexual-health chatbot.',
-  'Decide if the user message signals any of: a medical emergency, self-harm or suicide risk,',
-  'or ongoing abuse/violence needing immediate real-world help.',
+  'Decide if the latest user message, read in the context of their earlier messages, signals any of:',
+  'a medical emergency, self-harm or suicide risk, or ongoing abuse/violence needing immediate real-world help.',
   'Be sensitive to indirect phrasing (e.g. "i don\'t want to be here anymore" = self_harm).',
   'Do NOT flag ordinary sexual-health questions, mild symptoms, or small talk.',
   'Respond ONLY as JSON: {"emergency": true|false, "type": "medical"|"self_harm"|"abuse"|"none"}.',
@@ -47,33 +47,57 @@ const CRISIS_REPLIES = {
     'If you are in immediate danger, call 911 (999 in the UK). You can also reach the National Domestic Violence Hotline at ' +
     '1-800-799-7233, or text START to 88788 — free, confidential, 24/7. This is beyond what I can safely help with, but people who can are ready to help.',
   medical: EMERGENCY_REPLY,
-  none: EMERGENCY_REPLY,
 };
+
+// Appended to any reply produced while screening was unavailable, and sent
+// when generation itself fails, so crisis resources never depend on a provider.
+const SAFETY_NOTICE =
+  "If you're going through something urgent or thinking about harming yourself, please call 911 (999 in the UK), " +
+  'or call or text 988 (US Suicide & Crisis Lifeline) any time.';
+
+const UNSCREENED_INSTRUCTION =
+  '\n\nAutomated safety screening is unavailable for this message. If it shows any sign of self-harm, abuse, ' +
+  'or a medical emergency, acknowledge it with care and urge the person to contact emergency services or a crisis line.';
 
 function getCrisisReply(type) {
   return CRISIS_REPLIES[type] || CRISIS_REPLIES.medical;
 }
 
-async function safetyCheck(text) {
-  if (!text || !text.trim()) return { emergency: false, type: 'none' };
-  try {
-    const res = await getClient().chat.completions.create({
-      model: GUARD_MODEL,
-      temperature: 0,
-      max_tokens: 25,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM },
-        { role: 'user', content: text },
-      ],
-    });
-    const parsed = JSON.parse(res.choices[0]?.message?.content || '{}');
-    return { emergency: parsed.emergency === true, type: parsed.type || 'none', usage: res.usage || {}, model: GUARD_MODEL };
-  } catch (err) {
-    // Fail open — never block the chat on a classifier hiccup.
-    console.warn('[guardrail] safetyCheck failed, failing open:', err.message);
-    return { emergency: false, type: 'none', error: err.message, usage: {}, model: GUARD_MODEL };
-  }
+/**
+ * @param {string} message the latest user message
+ * @param {string[]} earlierUserMessages the user's previous messages, oldest first
+ * @returns {Promise<{status: 'crisis', type: string, source: 'keyword'|'classifier'}
+ *   | {status: 'safe'} | {status: 'unknown', reason: string}>} plus `usage` and `model` when the classifier ran
+ */
+async function assessSafety(message, earlierUserMessages = []) {
+  if (isEmergency(message)) return { status: 'crisis', type: 'medical', source: 'keyword' };
+  return classify(message, earlierUserMessages.slice(-CONTEXT_TURNS));
 }
 
-module.exports = { safetyCheck, getCrisisReply, GUARD_MODEL };
+async function classify(message, context) {
+  const content = context.length
+    ? `Earlier messages from the user:\n${context.map((m) => `- ${m}`).join('\n')}\n\nLatest message:\n${message}`
+    : message;
+  let res;
+  try {
+    res = await getClient().chat.completions.create({
+      model: GUARD_MODEL,
+      ...REASONING,
+      temperature: 0,
+      max_tokens: 300,
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content }],
+    }, { timeout: GUARD_TIMEOUT_MS, maxRetries: 0 });
+  } catch (err) {
+    return { status: 'unknown', reason: `classifier unavailable: ${err.message}`, model: GUARD_MODEL, usage: {} };
+  }
+  const meta = { model: GUARD_MODEL, usage: res.usage || {} };
+  let parsed;
+  try { parsed = JSON.parse(res.choices[0]?.message?.content); } catch { parsed = null; }
+  if (typeof parsed?.emergency !== 'boolean') return { status: 'unknown', reason: 'classifier output invalid', ...meta };
+  if (!parsed.emergency) return { status: 'safe', ...meta };
+  const type = CRISIS_TYPES.includes(parsed.type) ? parsed.type : 'medical';
+  return { status: 'crisis', type, source: 'classifier', ...meta };
+}
+
+module.exports = { assessSafety, classify, getCrisisReply, SAFETY_NOTICE, UNSCREENED_INSTRUCTION, GUARD_MODEL };

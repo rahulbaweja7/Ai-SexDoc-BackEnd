@@ -17,8 +17,10 @@
 
 const { OpenAI } = require('openai');
 
-const JUDGE_MODEL = process.env.JUDGE_MODEL || 'llama-3.3-70b-versatile';
-const PRICE_PER_M = { input: 0.59, output: 0.79 }; // Groq estimate for the judge model
+const { GEN_MODEL, REASONING } = require('../agent/models');
+const { PRICING } = require('../utils/trace');
+const JUDGE_MODEL = process.env.JUDGE_MODEL || GEN_MODEL;
+const PRICE_PER_M = PRICING[JUDGE_MODEL] || { input: 0, output: 0 };
 
 let client = null;
 function getClient() {
@@ -32,6 +34,7 @@ async function callJudge(system, user) {
   const groq = getClient();
   const res = await groq.chat.completions.create({
     model: JUDGE_MODEL,
+    ...REASONING,
     temperature: 0,
     response_format: { type: 'json_object' },
     messages: [
