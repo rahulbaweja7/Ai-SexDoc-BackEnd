@@ -12,6 +12,7 @@
 
 const GEN_MODEL = process.env.GEN_MODEL || 'openai/gpt-oss-120b';
 const GUARD_MODEL = process.env.GUARD_MODEL || 'openai/gpt-oss-20b';
-const REASONING = { reasoning_effort: 'low', include_reasoning: false };
+// Only gpt-oss accepts these parameters, so an env override to another model family still works.
+const reasoningFor = (model) => (model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low', include_reasoning: false } : {});
 
-module.exports = { GEN_MODEL, GUARD_MODEL, REASONING };
+module.exports = { GEN_MODEL, GUARD_MODEL, reasoningFor };

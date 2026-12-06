@@ -24,7 +24,7 @@ const { buildProfileContext, SYSTEM_PROMPT } = require('../routes/ask');
 const { isEmergency, isSmallTalk, isMultiPart, splitParts, factLookup, DECLINE_REPLY } = require('./tools');
 const { assessSafety, getCrisisReply, SAFETY_NOTICE, UNSCREENED_INSTRUCTION } = require('./guardrail');
 
-const { GEN_MODEL, REASONING } = require('./models');
+const { GEN_MODEL, reasoningFor } = require('./models');
 
 let groq = null;
 function getGroq() {
@@ -99,7 +99,7 @@ async function answerNode(state) {
     : '';
   const completion = await getGroq().chat.completions.create({
     model: GEN_MODEL,
-    ...REASONING,
+    ...reasoningFor(GEN_MODEL),
     temperature: 0,
     messages: [
       { role: 'system', content: SYSTEM_PROMPT + buildProfileContext(state.profile) + ragContext + toolContext + (unscreened(state) ? UNSCREENED_INSTRUCTION : '') },

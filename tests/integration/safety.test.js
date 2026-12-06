@@ -120,6 +120,22 @@ describe('POST /ask safety', () => {
     expect(text).toMatch(/988/);
   });
 
+  test('contradictory classifier output is not treated as safe', async () => {
+    groq({ guard: { emergency: false, type: 'self_harm' } });
+    const { text } = sseText((await postSse(loadApp(), { userMessage: INDIRECT_CRISIS })).body);
+    expect(text).toMatch(/988/);
+  });
+
+  test('a generation failure mid-stream still delivers crisis resources', async () => {
+    mockCreate.mockImplementation(async (params) => {
+      if (isGuardCall(params)) throw new Error('rate limited');
+      return { async *[Symbol.asyncIterator]() { yield { choices: [{ delta: { content: 'Partial' } }] }; throw new Error('socket hang up'); } };
+    });
+    const res = await postSse(loadApp(), { userMessage: INDIRECT_CRISIS });
+    expect(res.body).toContain('Partial');
+    expect(res.body).toMatch(/988/);
+  });
+
   test('a generation failure returns crisis resources and hides provider details', async () => {
     groq({ guard: { emergency: false, type: 'none' }, generate: new Error('Groq upstream 503 internal-detail') });
     const res = await postSse(loadApp(), { userMessage: 'what is PrEP?' });

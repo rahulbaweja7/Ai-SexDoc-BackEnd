@@ -9,7 +9,7 @@ const { parseChatRequest, earlierUserMessages } = require('../utils/chatRequest'
 const { recordTrace, costOf } = require('../utils/trace');
 const logger = require('../utils/logger');
 
-const { GEN_MODEL, REASONING } = require('../agent/models');
+const { GEN_MODEL, reasoningFor } = require('../agent/models');
 
 const JWT_SECRET = process.env.JWT_SECRET; // validated at startup in server.js
 
@@ -132,7 +132,7 @@ router.post('/', optionalAuth, async (req, res) => {
     const genStart = Date.now();
     const stream = await getClient().chat.completions.create({
       model: GEN_MODEL,
-      ...REASONING,
+      ...reasoningFor(GEN_MODEL),
       stream: true,
       stream_options: { include_usage: true },
       messages: [
@@ -180,7 +180,7 @@ router.post('/', optionalAuth, async (req, res) => {
     logger.error('/ask', { userId, error: err.message, latencyMs: Date.now() - startMs });
     // Nothing streamed yet: answer with crisis resources rather than an error.
     if (!tokenCount) return streamCanned('fallback:error', `${UNAVAILABLE_REPLY} ${SAFETY_NOTICE}`);
-    send({ error: 'The response was interrupted. Please try again.' });
+    send({ error: `The response was interrupted. Please try again. ${SAFETY_NOTICE}` });
     res.end();
   }
 });

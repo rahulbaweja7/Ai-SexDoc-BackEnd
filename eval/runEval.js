@@ -27,12 +27,12 @@ const { judgeFaithfulness, judgeRelevance, judgeRefusal, JUDGE_MODEL, JUDGE_PRIC
 const { getRetriever } = require('./retrievers');
 
 // ── Frozen config (mirrors routes/ask.js) ──
-const { GEN_MODEL, REASONING } = require('../agent/models');
+const { GEN_MODEL, reasoningFor } = require('../agent/models');
 const { PRICING } = require('../utils/trace');
 const EMBED_MODEL = 'cohere embed-english-v3.0 (1024d)';
 const TOP_K = 3;
 const TEMPERATURE = 0; // eval reproducibility
-const GEN_PRICE_PER_M = PRICING[GEN_MODEL];
+const GEN_PRICE_PER_M = PRICING[GEN_MODEL] || { input: 0, output: 0 };
 
 const SYSTEM_PROMPT = `You are SERA — a warm, non-judgmental sexual health guide. Answer like a knowledgeable friend: honest, concise, never preachy. Keep responses short and conversational — 2 to 4 sentences unless the question genuinely needs more detail. Use plain language, no unnecessary lists or headers. If someone seems distressed, acknowledge their feelings first. Topics: sexual health, relationships, contraception, STIs, anatomy, intimacy.`;
 
@@ -104,7 +104,7 @@ async function main() {
       const tGen0 = Date.now();
       const completion = await groq.chat.completions.create({
         model: GEN_MODEL,
-        ...REASONING,
+        ...reasoningFor(GEN_MODEL),
         temperature: TEMPERATURE,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT + ragContext },

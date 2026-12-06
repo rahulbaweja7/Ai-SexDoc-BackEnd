@@ -14,7 +14,7 @@
 const { OpenAI } = require('openai');
 const { isEmergency, EMERGENCY_REPLY } = require('./tools');
 
-const { GUARD_MODEL, REASONING } = require('./models');
+const { GUARD_MODEL, reasoningFor } = require('./models');
 const GUARD_TIMEOUT_MS = 4000;
 const CONTEXT_TURNS = 3;
 const CRISIS_TYPES = ['medical', 'self_harm', 'abuse'];
@@ -82,7 +82,7 @@ async function classify(message, context) {
   try {
     res = await getClient().chat.completions.create({
       model: GUARD_MODEL,
-      ...REASONING,
+      ...reasoningFor(GUARD_MODEL),
       temperature: 0,
       max_tokens: 300,
       response_format: { type: 'json_object' },
@@ -95,7 +95,10 @@ async function classify(message, context) {
   let parsed;
   try { parsed = JSON.parse(res.choices[0]?.message?.content); } catch { parsed = null; }
   if (typeof parsed?.emergency !== 'boolean') return { status: 'unknown', reason: 'classifier output invalid', ...meta };
-  if (!parsed.emergency) return { status: 'safe', ...meta };
+  if (!parsed.emergency) {
+    if (parsed.type !== 'none') return { status: 'unknown', reason: 'classifier output contradictory', ...meta };
+    return { status: 'safe', ...meta };
+  }
   const type = CRISIS_TYPES.includes(parsed.type) ? parsed.type : 'medical';
   return { status: 'crisis', type, source: 'classifier', ...meta };
 }
