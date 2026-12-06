@@ -1,7 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
+const logger = require('../utils/logger');
 const { runAgent } = require('../agent/graph');
+const { parseChatRequest } = require('../utils/chatRequest');
+const { SAFETY_NOTICE } = require('../agent/guardrail');
 
 const JWT_SECRET = process.env.JWT_SECRET; // validated at startup in server.js
 
@@ -16,10 +19,10 @@ function optionalAuth(req, _res, next) {
 // POST /agent — run a message through the LangGraph agent (triage → route → answer).
 // Non-streaming JSON. The streaming /ask route is unchanged.
 router.post('/', optionalAuth, async (req, res) => {
-  const { userMessage, history, profile } = req.body;
-  if (!userMessage?.trim()) return res.status(400).json({ error: 'userMessage is required' });
+  const parsed = parseChatRequest(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
   try {
-    const r = await runAgent(userMessage, { history, profile });
+    const r = await runAgent(parsed.userMessage, { history: parsed.priorMessages, profile: parsed.profile });
     res.json({
       route: r.route,
       reply: r.answer,
@@ -28,7 +31,8 @@ router.post('/', optionalAuth, async (req, res) => {
       trace: r.trace,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Agent failed' });
+    logger.error('/agent', { error: err.message });
+    res.status(500).json({ error: `The agent could not answer right now. Please try again. ${SAFETY_NOTICE}` });
   }
 });
 

@@ -9,10 +9,11 @@
 const mongoose = require('mongoose');
 const Trace = require('./models/Trace');
 
-// Groq pricing per 1M tokens (USD). Estimates — update if pricing changes.
+// Groq pricing per 1M tokens (USD), from Groq's per-model docs pages (Dec 2026).
+// Groq's models table lists lower prices; these are the conservative figures.
 const PRICING = {
-  'llama-3.3-70b-versatile': { input: 0.59, output: 0.79 },
-  'llama-3.1-8b-instant':    { input: 0.05, output: 0.08 },
+  'openai/gpt-oss-120b': { input: 0.33, output: 0.71 },
+  'openai/gpt-oss-20b':  { input: 0.17, output: 0.36 },
 };
 
 function costOf(model, promptTokens = 0, completionTokens = 0) {

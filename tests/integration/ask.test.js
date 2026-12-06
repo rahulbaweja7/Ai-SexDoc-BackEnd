@@ -20,7 +20,10 @@ jest.mock('openai', () => {
     OpenAI: jest.fn().mockImplementation(() => ({
       chat: {
         completions: {
-          create: jest.fn().mockResolvedValue(mockStream),
+          // JSON-mode calls are the safety classifier; everything else is generation.
+          create: jest.fn().mockImplementation(async (params) => (params.response_format
+            ? { choices: [{ message: { content: '{"emergency":false,"type":"none"}' } }] }
+            : mockStream)),
         },
       },
     })),
