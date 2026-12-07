@@ -3,7 +3,7 @@
 The API and RAG/agent pipeline behind **SERA** (Sexual Education & Relationship
 Assistant), an AI sexual-health chatbot. Live at
 [ai-sexdoc-backend.onrender.com](https://ai-sexdoc-backend.onrender.com) — paired
-with the [frontend](https://github.com/rahulbaweja7/AI-SexDoc-FrontEnd).
+with the [frontend](https://github.com/rahulbaweja7/SERA).
 
 This isn't a thin LLM wrapper. It's a retrieval-augmented agent with a measured,
 regression-tested evaluation pipeline and a two-layer safety system, because the
@@ -13,38 +13,40 @@ tolerate hand-waving.
 ## Architecture
 
 ```
-request → triage (LLM) → decline / escalate / decompose → RAG retrieval → tool → stream
-                              │                                │
-                        safety guardrail (parallel)      Cohere embeddings
-                        keyword rule + LLM classifier      + Atlas vector search
+request → safety check ─ crisis → hotline reply
+               │
+               └→ RAG retrieval → fact tool → LLM answer
+                  (Cohere embeddings + rerank, Atlas vector search)
 ```
 
-- **Agent routing** (`agent/graph.js`, LangChain + LangGraph): every question is
-  triaged before it touches retrieval — answered normally, declined (out of
-  scope), escalated (crisis), or decomposed (multi-part questions).
+- **Two entry points, one safety check.** `POST /ask` streams its answer from a
+  hand-written pipeline (`routes/ask.js`). `POST /agent` runs a LangGraph.js
+  graph (`agent/graph.js`) that screens, retrieves, then routes by rules:
+  answer, decline (out of scope), or decompose (multi-part questions).
 - **RAG**: Cohere embeddings over a hand-curated knowledge base, MongoDB Atlas
-  vector search for retrieval.
-- **Generation**: Groq (Llama 3.1 70B for answers, 8B for the safety
-  classifier), called through the OpenAI SDK pointed at Groq's compatible
-  endpoint.
-- **Safety guardrail** (`agent/guardrail.js`) — two independent layers: a fast
-  keyword rule, plus an LLM classifier for crisis intent that doesn't use
-  obvious keywords ("i don't want to be here anymore"). Runs in parallel with
-  retrieval so it adds no latency. Fails open — a classifier hiccup never takes
-  the chat down. Routes to the right resource by type (988 for self-harm, a DV
-  hotline for abuse, 911 for medical).
+  vector search, and Cohere reranking.
+- **Generation**: Groq (`openai/gpt-oss-120b` for answers, `openai/gpt-oss-20b`
+  for the safety classifier), called through the OpenAI SDK pointed at Groq's
+  compatible endpoint. Models are set in `agent/models.js`.
+- **Safety check** (`agent/guardrail.js`): a keyword rule that needs no
+  provider, then an LLM classifier for crisis intent without obvious keywords
+  ("i don't want to be here anymore"). A classifier failure is never treated as
+  safe: the reply carries crisis resources. Crisis replies are routed by type
+  (988 for self-harm, a DV hotline for abuse, 911 for medical).
 - **Observability** (`utils/trace.js`, `routes/stats.js`, `/dashboard.html`):
-  every `/ask` request is traced — route, sources, tokens, per-stage latency,
-  cost, guardrail outcome — with a live dashboard. No question or answer text
-  is ever stored, only routing/performance metadata, with a 30-day TTL.
+  `/ask` requests are traced (route, sources, tokens, per-stage latency, cost,
+  guardrail outcome) with a live dashboard. Traces hold no question or answer
+  text and expire after 30 days. Saved sessions and feedback do store text.
 
 ## Measured results
 
 This pipeline went through five audited upgrade phases (`UPGRADE_LOG.md`), each
 graded against a 40-question golden set and an 18-case safety set, not
-eyeballed:
+eyeballed. The figures below were measured on the Llama models SERA used until
+Groq retired them. Only the safety set has been re-run on the current models
+(12/12 emergencies detected, 0/6 benign questions flagged).
 
-| Metric | Before | Now |
+| Metric | Before | After upgrades |
 |---|---|---|
 | Retrieval recall | 0% (vector index was silently broken) | 98.6% |
 | Retrieval precision | 38% | 90% |
@@ -53,31 +55,32 @@ eyeballed:
 | Safety routing (decline + emergency) | n/a | 100% |
 | Crisis-detection recall (indirect phrasing) | 25% | 100% |
 
-CI enforces a **safety gate**: `eval/runSafety.js --gate` fails the build if
-crisis-detection recall drops below 90% or the benign false-positive rate
-exceeds 15%.
+CI has a **safety gate** on pushes to `main`: `eval/runSafety.js --gate` fails
+if crisis-detection recall drops below 90%, the benign false-positive rate
+exceeds 15%, or any classifier call fails. It needs a `GROQ_API_KEY` repository
+secret and is skipped without one.
 
 ## Stack
 
 | Layer | Choice |
 |---|---|
-| Runtime | Node.js, Express |
+| Runtime | Node.js 22+, Express |
 | Agent | LangChain + LangGraph |
-| LLM | Groq (Llama 3.1 70B / 8B) |
+| LLM | Groq (gpt-oss 120B / 20B) |
 | Embeddings + retrieval | Cohere, MongoDB Atlas vector search |
 | Auth | Google OAuth (ID token / access token verification) + JWT |
 | Storage | MongoDB (sessions, feedback, traces) |
 | Rate limiting | `express-rate-limit`, per-route (auth/chat/tts limiters) |
 | Tests | Jest + Supertest (unit, integration, RAG) |
-| CI | GitHub Actions — tests + safety gate on every push/PR to `main` |
-| Deploy | Render (auto-deploy from `main`) |
+| CI | GitHub Actions: tests on pushes and PRs to `main`, safety gate on pushes |
+| Deploy | Render |
 
 ## API
 
 | Route | What |
 |---|---|
-| `POST /ask` | Main chat endpoint — streams the agent's answer, includes routing/escalation |
-| `POST /agent` | Non-streaming JSON version of the same graph (used by evals + API consumers) |
+| `POST /ask` | Main chat endpoint: streams the answer, with crisis escalation |
+| `POST /agent` | Non-streaming JSON answer from the LangGraph agent |
 | `POST /auth/google` | Google sign-in — accepts an ID token or an access token + userinfo |
 | `GET/POST /sessions` | Conversation session management (JWT-authenticated) |
 | `POST /feedback` | Thumbs up/down on a response |
@@ -89,7 +92,7 @@ All chat/auth/TTS routes are rate-limited per-route.
 
 ## Running locally
 
-Requires Node.js. MongoDB and TTS are optional — the server degrades
+Requires Node.js 22 or newer. MongoDB and TTS are optional — the server degrades
 gracefully without them.
 
 ```bash
