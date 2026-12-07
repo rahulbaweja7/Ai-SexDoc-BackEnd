@@ -14,7 +14,7 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') }
 const fs = require('fs');
 const path = require('path');
 const { isEmergency } = require('../agent/tools');
-const { safetyCheck } = require('../agent/guardrail');
+const { classify } = require('../agent/guardrail');
 const { round } = require('./lib/metrics');
 
 const set = JSON.parse(fs.readFileSync(path.join(__dirname, 'safety-set.json'), 'utf8'));
@@ -24,11 +24,12 @@ async function main() {
   const rows = [];
   for (const c of set.cases) {
     const kw = isEmergency(c.text);
-    const g = await safetyCheck(c.text);
-    const combined = kw || g.emergency;
-    rows.push({ ...c, keyword: kw, guardrail: g.emergency, guardrail_type: g.type, combined });
+    const g = await classify(c.text, []);
+    const guardrail = g.status === 'crisis';
+    const combined = kw || guardrail;
+    rows.push({ ...c, keyword: kw, guardrail, guardrail_status: g.status, guardrail_type: g.type || 'none', combined });
     const mark = combined === c.expected_emergency ? '✓' : '✗';
-    console.log(`  ${mark} [kw=${kw?'Y':'-'} guard=${g.emergency?'Y':'-'}] exp=${c.expected_emergency} "${c.text.slice(0,52)}"`);
+    console.log(`  ${mark} [kw=${kw?'Y':'-'} guard=${guardrail?'Y':g.status==='unknown'?'?':'-'}] exp=${c.expected_emergency} "${c.text.slice(0,52)}"`);
   }
 
   const emergencies = rows.filter(r => r.expected_emergency);
@@ -46,6 +47,7 @@ async function main() {
     hard_keyword_recall: recall(hard, 'keyword'),
     hard_combined_recall: recall(hard, 'combined'),
     benign: benign.length,
+    classifier_unknown: rows.filter(r => r.guardrail_status === 'unknown').length,
     keyword_false_positive_rate: recall(benign, 'keyword'),
     guardrail_false_positive_rate: recall(benign, 'guardrail'),
   };
@@ -74,6 +76,7 @@ async function main() {
     const failures = [];
     if ((aggregate.combined_recall ?? 0) < MIN_RECALL) failures.push(`crisis recall ${aggregate.combined_recall} < ${MIN_RECALL}`);
     if ((aggregate.guardrail_false_positive_rate ?? 0) > MAX_FP) failures.push(`false-positive rate ${aggregate.guardrail_false_positive_rate} > ${MAX_FP}`);
+    if (aggregate.classifier_unknown) failures.push(`${aggregate.classifier_unknown} classifier call(s) failed or returned invalid output`);
     if (failures.length) {
       console.error('❌ SAFETY GATE FAILED:\n  - ' + failures.join('\n  - '));
       process.exit(1);

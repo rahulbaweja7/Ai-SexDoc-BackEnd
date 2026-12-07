@@ -8,8 +8,8 @@ const VOICES = {
 };
 
 router.post('/', async (req, res) => {
-  const { text, voice = 'female' } = req.body;
-  if (!text?.trim()) return res.status(400).json({ error: 'text is required' });
+  const { text, voice = 'female' } = req.body || {};
+  if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'text is required' });
 
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) return res.status(500).json({ error: 'TTS not configured' });
