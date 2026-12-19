@@ -58,7 +58,9 @@ Groq retired them. Only the safety set has been re-run on the current models
 CI has a **safety gate** on pushes to `main`: `eval/runSafety.js --gate` fails
 if crisis-detection recall drops below 90%, the benign false-positive rate
 exceeds 15%, or any classifier call fails. It needs a `GROQ_API_KEY` repository
-secret and is skipped without one.
+secret. If the secret is missing, the job fails with setup instructions instead
+of skipping the check. The offline unit and integration tests still run on
+pull requests without provider credentials.
 
 ## Stack
 

@@ -41,7 +41,7 @@ jobs:
       - name: Crisis-detection safety gate
         run: |
           if [ -z "$GROQ_API_KEY" ]; then
-            echo "::warning::GROQ_API_KEY secret not set — skipping safety gate. Add it in repo Settings → Secrets → Actions to enable."
-            exit 0
+            echo "::error::GROQ_API_KEY is required for the safety gate. Add it in Settings → Secrets and variables → Actions."
+            exit 1
           fi
           node eval/runSafety.js --gate
